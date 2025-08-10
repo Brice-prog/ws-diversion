@@ -12,13 +12,32 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Upload, Camera, Trophy, LineChart, ShieldCheck, MapPin, Scale, Info, CheckCircle2, XCircle } from "lucide-react";
 
+// ---- Types ----
+type Method = "weighed" | "estimated";
+export type Nugget = {
+  id: string;
+  created_at: string; // ISO
+  weight_g: number;
+  method: Method;
+  material_mix: string;
+  notes: string;
+  img_dataurl: string | null;
+  postcode: string;
+  geohash: string | null;
+  conf: number; // 0..1
+};
+
+type AddResult = { ok: true } | { ok: false; error: string };
+
+type IconType = React.ComponentType<{ className?: string }>;
+
 // ---- Utilities ----
 const todayISO = () => new Date().toISOString();
 const uid = () => Math.random().toString(36).slice(2) + "_" + Date.now().toString(36);
 
 // Compress images so we don't blow past localStorage limits
 // Returns a small dataURL, or null if the image cannot be processed
-async function compressImage(file, maxDim = 900, quality = 0.7) {
+async function compressImage(file: File, maxDim: number = 900, quality: number = 0.7): Promise<string | null> {
   try {
     const bitmap = await createImageBitmap(file);
     const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
@@ -27,8 +46,8 @@ async function compressImage(file, maxDim = 900, quality = 0.7) {
     const canvas = document.createElement("canvas");
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
     ctx.drawImage(bitmap, 0, 0, w, h);
-    // Prefer webp if supported, else jpeg
     const type = "image/webp";
     const dataUrl = canvas.toDataURL(type, quality);
     return dataUrl;
@@ -37,20 +56,20 @@ async function compressImage(file, maxDim = 900, quality = 0.7) {
   }
 }
 
-function formatKg(g) {
+function formatKg(g: number) {
   const kg = g / 1000;
   return kg.toLocaleString(undefined, { maximumFractionDigits: 2 }) + " kg";
 }
 
-function weekKey(dateStr) {
+function weekKey(dateStr: string) {
   const d = new Date(dateStr);
   const firstJan = new Date(d.getFullYear(), 0, 1);
-  const days = Math.floor((d - firstJan) / 86400000);
+  const days = Math.floor((d.getTime() - firstJan.getTime()) / 86400000);
   const week = Math.ceil((days + firstJan.getDay() + 1) / 7);
   return `${d.getFullYear()}-W${week}`;
 }
 
-function dayKey(dateStr) {
+function dayKey(dateStr: string) {
   const d = new Date(dateStr);
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, "0");
@@ -59,7 +78,7 @@ function dayKey(dateStr) {
 }
 
 // Create a simple duplicate signature for blocking by default
-function nuggetSig({ weight_g, postcode, created_at, img_dataurl }) {
+function nuggetSig({ weight_g, postcode, created_at, img_dataurl }: Pick<Nugget, "weight_g" | "postcode" | "created_at" | "img_dataurl">) {
   const day = dayKey(created_at);
   const len = img_dataurl ? String(img_dataurl).length : 0;
   return `${Math.round(weight_g)}|${postcode}|${day}|${len}`;
@@ -69,19 +88,18 @@ function nuggetSig({ weight_g, postcode, created_at, img_dataurl }) {
 const LS_KEY = "ws_nuggets_v1";
 const LS_PROFILE = "ws_profile_v1";
 
-function loadNuggets() {
-  try { return JSON.parse(localStorage.getItem(LS_KEY) || "[]"); } catch { return []; }
+type Profile = { name?: string; email?: string };
+
+function loadNuggets(): Nugget[] {
+  try { return JSON.parse(localStorage.getItem(LS_KEY) || "[]") as Nugget[]; } catch { return []; }
 }
-function saveNuggets(rows) {
+function saveNuggets(rows: Nugget[]) {
   localStorage.setItem(LS_KEY, JSON.stringify(rows));
 }
-function loadProfile() {
-  try { return JSON.parse(localStorage.getItem(LS_PROFILE) || "{}"); } catch { return {}; }
+function loadProfile(): Profile {
+  try { return JSON.parse(localStorage.getItem(LS_PROFILE) || "{}") as Profile; } catch { return {}; }
 }
-function saveProfile(p) { localStorage.setItem(LS_PROFILE, JSON.stringify(p)); }
-
-// ---- Types ----
-/** Nugget: { id, created_at, weight_g, method: 'weighed'|'estimated', material_mix: string, notes, img_dataurl, postcode, geohash, conf: number } */
+function saveProfile(p: Profile) { localStorage.setItem(LS_PROFILE, JSON.stringify(p)); }
 
 // ---- Components ----
 function Header() {
@@ -98,7 +116,7 @@ function Header() {
   );
 }
 
-function Stat({label, value, icon: Icon}) {
+function Stat({label, value, icon: Icon}: { label: string; value: string | number; icon?: IconType }) {
   return (
     <Card className="shadow-sm">
       <CardContent className="p-4 flex items-center gap-3">
@@ -112,7 +130,7 @@ function Stat({label, value, icon: Icon}) {
   );
 }
 
-function NuggetCard({n, onDelete}) {
+function NuggetCard({n, onDelete}: { n: Nugget; onDelete: (id: string) => void }) {
   return (
     <Card className="overflow-hidden">
       <CardHeader className="p-4 pb-0">
@@ -145,16 +163,16 @@ function NuggetCard({n, onDelete}) {
   );
 }
 
-function LogForm({onAdd}) {
-  const [img, setImg] = useState(null);
-  const [weight, setWeight] = useState(0);
-  const [method, setMethod] = useState("weighed");
-  const [mix, setMix] = useState("mixed film");
-  const [notes, setNotes] = useState("");
-  const [postcode, setPostcode] = useState("");
-  const [error, setError] = useState("");
+function LogForm({onAdd}: { onAdd: (row: Nugget) => Promise<AddResult> }) {
+  const [img, setImg] = useState<File | null>(null);
+  const [weight, setWeight] = useState<number>(0);
+  const [method, setMethod] = useState<Method>("weighed");
+  const [mix, setMix] = useState<string>("mixed film");
+  const [notes, setNotes] = useState<string>("");
+  const [postcode, setPostcode] = useState<string>("");
+  const [error, setError] = useState<string>("");
 
-  async function handleSubmit(e) {
+  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError("");
 
@@ -169,7 +187,7 @@ function LogForm({onAdd}) {
     }
 
     const id = uid();
-    let dataurl = null;
+    let dataurl: string | null = null;
     if (img) {
       // compress and cap size to keep under localStorage limits
       const compressed = await compressImage(img, 900, 0.7);
@@ -182,10 +200,10 @@ function LogForm({onAdd}) {
     }
 
     const conf = method === 'weighed' ? 0.95 : 0.6;
-    const row = { id, created_at: todayISO(), weight_g, method, material_mix: mix, notes, img_dataurl: dataurl, postcode, geohash: null, conf };
+    const row: Nugget = { id, created_at: todayISO(), weight_g, method, material_mix: mix, notes, img_dataurl: dataurl, postcode, geohash: null, conf };
     const res = await onAdd(row);
     if (!res?.ok) {
-      setError(res.error || "Could not save. Please try again.");
+      setError((res as { error?: string }).error || "Could not save. Please try again.");
       return;
     }
 
@@ -201,20 +219,20 @@ function LogForm({onAdd}) {
         <form onSubmit={handleSubmit} className="grid md:grid-cols-3 gap-4">
           <div className="md:col-span-1 space-y-2">
             <Label className="text-sm flex items-center gap-2"><Camera className="h-4 w-4"/> Photo (optional)</Label>
-            <Input type="file" accept="image/*" capture="environment" onChange={e => setImg(e.target.files?.[0] || null)} />
+            <Input type="file" accept="image/*" capture="environment" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setImg(e.target.files?.[0] || null)} />
             <p className="text-xs text-gray-500">Photos are compressed; very large photos are skipped to fit browser storage.</p>
           </div>
           <div className="space-y-2">
             <Label className="text-sm flex items-center gap-2"><Scale className="h-4 w-4"/> Weight in grams</Label>
-            <Input type="number" min={0} value={weight} onChange={e => setWeight(e.target.value)} placeholder="e.g. 240" />
+            <Input type="number" min={0} value={weight} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setWeight(Number(e.target.value))} placeholder="e.g. 240" />
             <div className="flex items-center gap-2">
-              <Switch checked={method === 'weighed'} onCheckedChange={(v)=> setMethod(v ? 'weighed' : 'estimated')} id="method"/>
+              <Switch checked={method === 'weighed'} onCheckedChange={(v: boolean)=> setMethod(v ? 'weighed' : 'estimated')} id="method"/>
               <Label htmlFor="method">Tick if you weighed on a scale</Label>
             </div>
           </div>
           <div className="space-y-2">
             <Label className="text-sm">Material mix</Label>
-            <select className="w-full border rounded-md p-2" value={mix} onChange={e => setMix(e.target.value)}>
+            <select className="w-full border rounded-md p-2" value={mix} onChange={(e) => setMix(e.target.value)}>
               <option>mixed film</option>
               <option>grocery bags</option>
               <option>bread bags</option>
@@ -222,11 +240,11 @@ function LogForm({onAdd}) {
               <option>cling film</option>
             </select>
             <Label className="text-sm">Postcode</Label>
-            <Input required value={postcode} onChange={e=> setPostcode(e.target.value)} placeholder="e.g. 2074" />
+            <Input required value={postcode} onChange={(e) => setPostcode(e.target.value)} placeholder="e.g. 2074" />
           </div>
           <div className="md:col-span-3 space-y-2">
             <Label className="text-sm flex items-center gap-2"><Info className="h-4 w-4"/> Notes (optional)</Label>
-            <Textarea value={notes} onChange={e=> setNotes(e.target.value)} placeholder="Where will this be recycled, any context"/>
+            <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Where will this be recycled, any context"/>
           </div>
           {error && (
             <div className="md:col-span-3 text-sm text-red-600 flex items-center gap-2">
@@ -243,7 +261,7 @@ function LogForm({onAdd}) {
   );
 }
 
-function Streaks({nuggets}) {
+function Streaks({nuggets}: { nuggets: Nugget[] }) {
   const days = useMemo(() => {
     const set = new Set(nuggets.map(n => new Date(n.created_at).toDateString()));
     return set.size;
@@ -261,9 +279,9 @@ function Streaks({nuggets}) {
   );
 }
 
-function Leaderboard({nuggets}) {
+function Leaderboard({nuggets}: { nuggets: Nugget[] }) {
   const byPostcode = useMemo(() => {
-    const sums = {};
+    const sums: Record<string, number> = {};
     for (const n of nuggets) {
       const k = n.postcode || "Unknown";
       sums[k] = (sums[k] || 0) + n.weight_g;
@@ -297,7 +315,7 @@ function Leaderboard({nuggets}) {
   );
 }
 
-function ShareStrip({total_g, count, daysStreak, weeksStreak}) {
+function ShareStrip({ total_g, count, daysStreak, weeksStreak }: { total_g: number; count: number; daysStreak: number; weeksStreak: number }) {
   const [copied, setCopied] = useState(false);
   const msg = `I have diverted ${formatKg(total_g)} across ${count} nuggets. Streaks: ${daysStreak} days, ${weeksStreak} weeks with @WhollyShrink. Join me.`;
   return (
@@ -310,10 +328,10 @@ function ShareStrip({total_g, count, daysStreak, weeksStreak}) {
 
 // ---- Self tests ----
 function SelfTests() {
-  const [results, setResults] = useState([]);
-  function assert(name, cond, details = "") { return { name, pass: !!cond, details }; }
+  const [results, setResults] = useState<{ name: string; pass: boolean; details?: string }[]>([]);
+  function assert(name: string, cond: unknown, details: string = "") { return { name, pass: !!cond, details }; }
   function run() {
-    const out = [];
+    const out: { name: string; pass: boolean; details?: string }[] = [];
     try {
       const a = uid(); const b = uid();
       out.push(assert("uid returns unique values", a !== b));
@@ -321,7 +339,7 @@ function SelfTests() {
       out.push(assert("formatKg(1500) ≈ 1.5", Math.abs(numeric - 1.5) < 0.01, `got ${f}`));
       const wk = weekKey("2025-01-01"); out.push(assert("weekKey format YYYY-W#", /^\d{4}-W\d+$/.test(wk), `got ${wk}`));
       // nuggetSig stability and sensitivity
-      const base = { weight_g: 240, postcode: "2074", created_at: "2025-08-10T10:00:00Z", img_dataurl: null };
+      const base: Nugget = { id: "x", created_at: "2025-08-10T10:00:00Z", weight_g: 240, method: "weighed", material_mix: "mixed film", notes: "", img_dataurl: null, postcode: "2074", geohash: null, conf: 0.9 };
       const s1 = nuggetSig(base); const s2 = nuggetSig({ ...base });
       out.push(assert("nuggetSig identical for identical inputs", s1 === s2));
       const s3 = nuggetSig({ ...base, postcode: "2075" });
@@ -360,10 +378,10 @@ function SelfTests() {
 export default function App() {
   // Hydration-safe mount flag prevents SSR/CSR mismatches on first paint
   const [mounted, setMounted] = useState(false);
-  const [nuggets, setNuggets] = useState([]);
-  const [profile, setProfile] = useState({});
-  const [admin, setAdmin] = useState(false);
-  const [storageError, setStorageError] = useState("");
+  const [nuggets, setNuggets] = useState<Nugget[]>([]);
+  const [profile, setProfile] = useState<Profile>({});
+  const [admin, setAdmin] = useState<boolean>(false);
+  const [storageError, setStorageError] = useState<string>("");
 
   useEffect(() => {
     setMounted(true);
@@ -404,7 +422,7 @@ export default function App() {
 
   if (!mounted) return null; // avoid hydration diffs
 
-  async function addNugget(row) {
+  async function addNugget(row: Nugget): Promise<AddResult> {
     // Block duplicates by default
     const sig = nuggetSig(row);
     const existing = new Set(nuggets.map(n => nuggetSig(n)));
@@ -414,7 +432,7 @@ export default function App() {
     setNuggets(prev => [row, ...prev]);
     return { ok: true };
   }
-  function deleteNugget(id) { setNuggets(prev => prev.filter(n => n.id !== id)); }
+  function deleteNugget(id: string) { setNuggets(prev => prev.filter(n => n.id !== id)); }
 
   return (
     <div className="min-h-screen bg-gray-50 text-gray-900">
